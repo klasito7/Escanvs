@@ -103,6 +103,7 @@ dialog h2{font-size:28px;margin-bottom:14px}
 <dialog id="dlg" aria-labelledby="dt">
   <h2 id="dt">Guardar escaneo</h2>
   <div class="f"><label for="fname">Nombre</label><input id="fname" autocomplete="off" maxlength="80"></div>
+  <div class="f" id="splitf"><label for="split">Archivos</label><select id="split"><option value="one">Todo junto en un solo PDF</option><option value="each">Un PDF por cada hoja</option></select></div>
   <div class="f"><label for="paper">Hoja del PDF</label><select id="paper"><option value="a4">A4, una página por hoja</option><option value="a4x2">A4, dos por hoja (DNI)</option><option value="fit">Del tamaño de lo escaneado</option></select></div>
   <div class="f"><label for="qual">Calidad</label><select id="qual"><option value="low">Liviana, para mail o trámites con límite</option><option value="mid">Normal</option><option value="high">Alta, para imprimir</option></select></div>
   <button id="pdf" autofocus class="go" style="width:100%;min-height:52px">Guardar PDF</button>
@@ -439,26 +440,31 @@ async function give(filename,data){
 const stamp=()=>{const d=new Date(),z=v=>String(v).padStart(2,'0');return `Escaneo ${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())} ${z(d.getHours())}.${z(d.getMinutes())}`};
 const clean=()=>($('fname').value.replace(/[^\p{L}\p{N} ._-]/gu,' ').replace(/\s+/g,' ').trim()||stamp());
 const mb=b=>b<1e5?Math.max(1,Math.round(b/1e3))+' KB':(b/1e6).toFixed(1).replace('.',',')+' MB';
-let made=null;const unmade=()=>{made=null;$('pdf').textContent='Guardar PDF';$('serr').textContent=''};
-for(const i of ['paper','qual'])$(i).onchange=()=>{pref(i,$(i).value);unmade()};
-$('save').onclick=()=>{unmade();$('fname').value=stamp();$('paper').value=pref('paper')||'a4';$('qual').value=pref('qual')||'mid';$('jpg').textContent=pages.length>1?'JPG de esta página':'Guardar en JPG';$('dlg').showModal()};
+let made=null;const each=()=>pages.length>1&&$('split').value=='each';
+const unmade=()=>{made=null;const n=each()?$('paper').value=='a4x2'?Math.ceil(pages.length/2):pages.length:1;
+  $('pdf').textContent=n>1?`Guardar ${n} PDF separados`:'Guardar PDF';$('share').textContent=n>1?`Compartir los ${n} PDF (WhatsApp, mail…)`:'Compartir el PDF (WhatsApp, mail…)';$('serr').textContent=''};
+for(const i of ['paper','qual','split'])$(i).onchange=()=>{pref(i,$(i).value);unmade()};
+$('save').onclick=()=>{$('splitf').hidden=pages.length<2;$('split').value=pref('split')||'one';$('fname').value=stamp();$('paper').value=pref('paper')||'a4';$('qual').value=pref('qual')||'mid';unmade();$('jpg').textContent=pages.length>1?'JPG de esta página':'Guardar en JPG';$('dlg').showModal()};
 $('close').onclick=()=>$('dlg').close();
 async function out(kind){
-  const B=['pdf','jpg','share','close','paper','qual'].map($),E=$('serr');B.forEach(b=>b.disabled=true);
+  const B=['pdf','jpg','share','close','paper','qual','split'].map($),E=$('serr');B.forEach(b=>b.disabled=true);
   try{
     const q=$('qual').value;let blob;
     if(kind!='jpg'&&made)blob=made;
     else await lock(async()=>{
-      if(kind!='jpg'){const ims=[];for(let i=0;i<pages.length;i++){E.textContent=`Armando página ${i+1} de ${pages.length}…`;ims.push(await pack(pages[i],await final(pages[i],q),q))}blob=made=makePdf(ims,$('paper').value)}
+      if(kind!='jpg'){const ims=[];for(let i=0;i<pages.length;i++){E.textContent=`Armando página ${i+1} de ${pages.length}…`;ims.push(await pack(pages[i],await final(pages[i],q),q))}const pp=$('paper').value,g=each()?pp=='a4x2'?2:1:ims.length;made=[];for(let i=0;i<ims.length;i+=g)made.push(makePdf(ims.slice(i,i+g),pp));blob=made}
       else{E.textContent='Armando la imagen…';blob=await toBlob(toCv(await final(pages[cur],q)),Math.max(.8,Q[q][1]))}});
-    if(kind=='share'){const f=new File([blob],clean()+'.pdf',{type:'application/pdf'});
-      try{await navigator.share({files:[f]});E.textContent='Compartido ('+mb(blob.size)+').'}
-      catch(e){E.textContent=e.name=='AbortError'?'':'El PDF está listo ('+mb(blob.size)+'). Tocá Compartir otra vez.'}
+    const many=kind!='jpg'&&blob.length>1,total=kind=='jpg'?blob.size:blob.reduce((t,b)=>t+b.size,0),z=String(kind=='jpg'?1:blob.length).length;
+    const name=i=>clean()+(many?' - '+String(i+1).padStart(z,'0'):'')+'.pdf';
+    if(kind=='share'){const f=blob.map((b,i)=>new File([b],name(i),{type:'application/pdf'}));
+      try{if(!navigator.canShare({files:f}))throw Error('muchos');await navigator.share({files:f});E.textContent='Compartido ('+mb(total)+').'}
+      catch(e){E.textContent=e.name=='AbortError'?'':e.message=='muchos'?'El celu no deja compartir tantos juntos. Guardalos y mandalos desde Descargas.':(many?'Los PDF están listos (':'El PDF está listo (')+mb(total)+'). Tocá Compartir otra vez.'}
       B.forEach(b=>b.disabled=false);return}
-    E.textContent='Listo, pesa '+mb(blob.size)+'. Confirmá la descarga si te lo pide.';
-    await give(clean()+(kind=='pdf'?'.pdf':'.jpg'),blob);
-    E.textContent=`Guardado (${mb(blob.size)}). Buscalo en Descargas.`;
-  }catch(e){console.warn(e);const no=e&&(e.message=='nodl'||['host_unavailable','unavailable','not_granted','capability_disabled'].includes(e.code));E.textContent=no?'Esta vista no deja descargar archivos. Abrila en el navegador, en claude.ai, con tu cuenta.':made&&kind=='pdf'?`El PDF está listo (${mb(made.size)}) pero no se descargó. Tocá Guardar PDF otra vez.`:'No se pudo guardar. Probá con calidad Liviana.'}
+    if(kind=='jpg')await give(clean()+'.jpg',blob);
+    else for(let i=0;i<blob.length;i++){if(many)E.textContent=`Guardando ${i+1} de ${blob.length}… Si Chrome pregunta, permití descargar varios archivos.`;
+      await give(name(i),blob[i]);if(many)await new Promise(r=>setTimeout(r,500))}
+    E.textContent=many?`Se mandaron a guardar ${blob.length} PDF (${mb(total)} en total). Buscalos en Descargas; si falta alguno, permití las descargas múltiples y tocá Guardar otra vez.`:`Guardado (${mb(total)}). Buscalo en Descargas.`;
+  }catch(e){console.warn(e);const no=e&&(e.message=='nodl'||['host_unavailable','unavailable','not_granted','capability_disabled'].includes(e.code));E.textContent=no?'Esta vista no deja descargar archivos. Abrila en el navegador, en claude.ai, con tu cuenta.':made&&kind=='pdf'?'El PDF está listo pero no se descargó. Tocá Guardar otra vez.':'No se pudo guardar. Probá con calidad Liviana.'}
   B.forEach(b=>b.disabled=false)}
 $('pdf').onclick=()=>out('pdf');$('jpg').onclick=()=>out('jpg');
 $('share').onclick=()=>out('share');
